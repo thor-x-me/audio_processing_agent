@@ -1,5 +1,6 @@
 """Admin dashboard (NiceGUI), mounted at /ui. Login = ADMIN_TOKEN."""
 import json
+import time
 import secrets
 from datetime import datetime
 
@@ -74,8 +75,37 @@ def mount(app, db, workers, s):
 
         # ---- tabs ----
         with ui.tabs().classes("w-full") as tabs:
-            t1, t2, t3 = ui.tab("Recordings"), ui.tab("API keys"), ui.tab("Settings")
-        with ui.tab_panels(tabs, value=t1).classes("w-full"):
+            tq, t1, t2, t3 = ui.tab("Queue"), ui.tab("Recordings"), ui.tab("API keys"), ui.tab("Settings")
+        with ui.tab_panels(tabs, value=tq).classes("w-full"):
+            with ui.tab_panel(tq):
+                @ui.refreshable
+                def queue_view():
+                    active = db.list_recordings(status="processing")
+                    waiting = sorted(db.list_recordings(status="queued", limit=500), key=lambda r: r["received_at"])
+                    ui.label(f"{len(active)} processing · {len(waiting)} waiting").classes("text-subtitle1")
+                    if not active:
+                        ui.label("Worker is idle").classes("text-grey")
+                    for r in active:
+                        el = time.time() - (r["started_at"] or time.time())
+                        p = r["progress"] or 0
+                        eta = f" · ~{int(el / p * (1 - p))}s left (updates per 30s window)" if p > 0.02 else " · waiting for first segment (loading model; big models are slow on CPU)"
+                        with ui.card().classes("w-full"):
+                            ui.label(f"{r['original_filename']}  ({r['size_bytes'] / 1e6:.1f} MB)").classes("text-bold")
+                            ui.label(f"Model: {r['requested_model'] or workers.current_model()} · "
+                                     f"audio {int(r['audio_duration_sec'] or 0)}s · running {int(el)}s{eta}"
+                                     f" · attempt {r['attempts']}").classes("text-caption")
+                            ui.linear_progress(value=p, show_value=False).props("size=18px instant-feedback")
+                            ui.label(f"{p:.0%}")
+                    if waiting:
+                        ui.table(columns=[{"name": n, "label": l, "field": n, "align": "left"} for n, l in
+                                          [("pos", "#"), ("name", "File"), ("size", "MB"), ("waiting", "Waiting"),
+                                           ("model", "Model"), ("ip", "IP")]],
+                                 rows=[{"pos": i + 1, "name": r["original_filename"], "size": round(r["size_bytes"] / 1e6, 2),
+                                        "waiting": f"{int(time.time() - r['received_at'])}s",
+                                        "model": r["requested_model"] or workers.current_model(), "ip": r["client_ip"]}
+                                       for i, r in enumerate(waiting)], row_key="pos").classes("w-full")
+                queue_view()
+                ui.timer(1, queue_view.refresh)
             with ui.tab_panel(t1):
                 stats = ui.label()
                 table = ui.table(columns=rec_cols, rows=[], row_key="id", pagination=15).classes("w-full")

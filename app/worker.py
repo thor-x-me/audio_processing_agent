@@ -47,12 +47,18 @@ class Workers:
         try:
             if not job["stored_path"] or not os.path.exists(job["stored_path"]):
                 raise FileNotFoundError("audio file missing from storage")
-            r = self.pool.get(job.get("requested_model") or self.current_model()).transcribe(job["stored_path"])
+            last = [0.0]
+
+            def progress(frac, duration):  # throttled to ~2 DB writes/sec
+                if time.time() - last[0] >= 0.5:
+                    last[0] = time.time()
+                    self.db.update_recording(fid, progress=round(frac, 3), audio_duration_sec=duration)
+            r = self.pool.get(job.get("requested_model") or self.current_model()).transcribe(job["stored_path"], progress)
             res = dict(transcript=r.text, segments_json=json.dumps(r.segments), language=r.language,
                        language_probability=r.language_probability, audio_duration_sec=r.duration,
                        model_used=r.model, transcribed_at=time.time(), processing_time_sec=round(time.time() - t0, 3))
             self.db.add_transcript(fid, **res)  # every run is kept as a version
-            self.db.update_recording(fid, status="done", error=None, requested_model=None, **res)  # latest
+            self.db.update_recording(fid, status="done", error=None, requested_model=None, progress=1.0, **res)  # latest
             log.info("transcribed %s", fid)
         except Exception as e:  # noqa: BLE001
             log.exception("failed %s", fid)

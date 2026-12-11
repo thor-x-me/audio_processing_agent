@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS recordings (
     transcribed_at REAL,
     processing_time_sec REAL,
     audio_deleted_at REAL,
-    requested_model TEXT
+    requested_model TEXT,
+    progress REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rec_status ON recordings(status, received_at);
 CREATE TABLE IF NOT EXISTS transcripts (
@@ -66,8 +67,12 @@ class Database:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.conn() as c:
             c.executescript(SCHEMA)
-            if "requested_model" not in [r["name"] for r in c.execute("PRAGMA table_info(recordings)")]:
+            have = [r["name"] for r in c.execute("PRAGMA table_info(recordings)")]
+            if "requested_model" not in have:
                 c.execute("ALTER TABLE recordings ADD COLUMN requested_model TEXT")  # upgrade old DBs
+            if "progress" not in have:
+                c.execute("ALTER TABLE recordings ADD COLUMN progress REAL NOT NULL DEFAULT 0")
+                c.execute("UPDATE recordings SET progress=1 WHERE status='done'")
             c.execute("INSERT INTO transcripts(file_id,model_used,transcript,segments_json,language,"
                       "language_probability,audio_duration_sec,transcribed_at,processing_time_sec) "
                       "SELECT file_id,model_used,transcript,segments_json,language,language_probability,"
@@ -147,7 +152,7 @@ class Database:
             r = c.execute("SELECT * FROM recordings WHERE status='queued' "
                           "ORDER BY received_at LIMIT 1").fetchone()
             if r:
-                c.execute("UPDATE recordings SET status='processing', started_at=?, attempts=attempts+1 "
+                c.execute("UPDATE recordings SET status='processing', started_at=?, progress=0, attempts=attempts+1 "
                           "WHERE file_id=?", (time.time(), r["file_id"]))
             c.execute("COMMIT")
             return dict(r) if r else None
@@ -176,7 +181,7 @@ class Database:
     def requeue(self, file_id: str, model: str | None) -> bool:
         """Re-run transcription (optionally with a specific model). Not while queued/processing."""
         with self.conn() as c:
-            cur = c.execute("UPDATE recordings SET status='queued', requested_model=?, error=NULL, attempts=0 "
+            cur = c.execute("UPDATE recordings SET status='queued', requested_model=?, error=NULL, attempts=0, progress=0 "
                             "WHERE file_id=? AND status IN ('done','failed') AND audio_deleted_at IS NULL",
                             (model, file_id))
             return cur.rowcount > 0

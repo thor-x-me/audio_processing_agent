@@ -47,6 +47,7 @@ def test_upload_and_transcribe(env):
     r = up(c, k); assert r.status_code == 202
     rec = wait_done(c, k, r.json()["file_id"])
     assert rec["transcript"] == "dummy transcript" and rec["model_used"] == "dummy:tiny"
+    assert rec["progress"] == 1.0
     assert rec["client_ip"] and rec["sha256"] and rec["transcribed_at"] and "stored_path" not in rec
 
 

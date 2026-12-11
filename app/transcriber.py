@@ -35,9 +35,13 @@ class FasterWhisperTranscriber:
             self._model = WhisperModel(self.model_name, device=self.device, compute_type=self.compute_type)
         return self._model
 
-    def transcribe(self, path: str) -> TranscriptionResult:
+    def transcribe(self, path: str, on_progress=None) -> TranscriptionResult:
         segs, info = self._load().transcribe(decode_audio(path), language=self.language, vad_filter=True)
-        segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()} for s in segs]
+        segments = []
+        for s in segs:  # lazy generator: decoding happens here, so report progress per segment
+            segments.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()})
+            if on_progress and info.duration:
+                on_progress(min(s.end / info.duration, 1.0), info.duration)
         return TranscriptionResult(
             text=" ".join(s["text"] for s in segments).strip(),
             language=info.language, language_probability=info.language_probability,
@@ -49,7 +53,9 @@ class DummyTranscriber:
     def __init__(self, model="dummy", **_):
         self.model_name = model
 
-    def transcribe(self, path: str) -> TranscriptionResult:
+    def transcribe(self, path: str, on_progress=None) -> TranscriptionResult:
+        if on_progress:
+            on_progress(0.5, 0.0)
         return TranscriptionResult("dummy transcript", "en", 1.0, 0.0, f"dummy:{self.model_name}", [])
 
 
