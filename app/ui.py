@@ -37,14 +37,27 @@ def mount(app, db, workers, s):
 
         def show(row):
             r = db.get_recording(row["id"])
-            with ui.dialog() as d, ui.card().classes("w-[40rem]"):
+            with ui.dialog() as d, ui.card().classes("w-[60rem] max-w-full"):
                 ui.label(r["original_filename"]).classes("text-h6")
                 ui.json_editor({"content": {"json": {k: v for k, v in r.items()
                                 if k not in ("segments_json", "transcript", "stored_path")}}}).classes("w-full")
-                ui.label("Transcript").classes("text-subtitle1")
-                ui.textarea(value=r["transcript"] or r["error"] or "(pending)").props("readonly autogrow").classes("w-full")
-                for g in json.loads(r["segments_json"] or "[]"):
-                    ui.label(f"[{g['start']}s] {g['text']}").classes("text-caption")
+                versions = db.list_transcripts(r["file_id"])
+                ui.label(f"Transcripts ({len(versions)} version{'s' if len(versions) != 1 else ''}, oldest first)"
+                         ).classes("text-subtitle1")
+                if r["error"]:
+                    ui.label(f"Last error: {r['error']}").classes("text-negative")
+                with ui.row().classes("w-full no-wrap overflow-auto"):
+                    for v in versions:
+                        with ui.card().classes("min-w-[18rem] flex-1"):
+                            ui.label(v["model_used"]).classes("text-bold")
+                            ui.label(f"{ts(v['transcribed_at'])} · {v['processing_time_sec']}s · {v['language']}"
+                                     ).classes("text-caption")
+                            ui.label(v["transcript"] or "(empty)")
+                            with ui.expansion("Segments").classes("w-full"):
+                                for g in json.loads(v["segments_json"] or "[]"):
+                                    ui.label(f"[{g['start']}s] {g['text']}").classes("text-caption")
+                if not versions:
+                    ui.label("(pending)")
                 with ui.row().classes("items-center"):
                     m = ui.select(MODEL_CHOICES, value=workers.current_model(), label="Model",
                                   new_value_mode="add-unique").classes("w-48")

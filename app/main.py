@@ -59,6 +59,9 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
         out = {k: v for k, v in r.items() if k not in ("stored_path", "segments_json")}
         if with_segments:
             out["segments"] = json.loads(r["segments_json"]) if r.get("segments_json") else []
+            out["transcripts"] = [{**{k: v for k, v in x.items() if k != "segments_json"},
+                                   "segments": json.loads(x["segments_json"] or "[]")}
+                                  for x in db.list_transcripts(r["file_id"])]
         return out
 
     # ---------- client endpoints ----------

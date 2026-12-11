@@ -100,6 +100,7 @@ def test_model_setting_and_retranscribe(env):
             break
         time.sleep(0.1)
     assert r["model_used"] == "dummy:medium"
+    assert [v["model_used"] for v in r["transcripts"]] == ["dummy:tiny", "dummy:medium"]  # history kept
     app.state.workers.sweep_once(now=time.time() + 25 * 3600)
     assert c.post(f"/admin/recordings/{fid}/retranscribe", headers=H).status_code == 409  # audio gone
     assert c.post("/admin/recordings/nope/retranscribe", headers=H).status_code == 404

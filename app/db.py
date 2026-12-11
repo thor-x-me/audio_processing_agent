@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS recordings (
     requested_model TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rec_status ON recordings(status, received_at);
+CREATE TABLE IF NOT EXISTS transcripts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id TEXT NOT NULL REFERENCES recordings(file_id),
+    model_used TEXT, transcript TEXT, segments_json TEXT,
+    language TEXT, language_probability REAL, audio_duration_sec REAL,
+    transcribed_at REAL, processing_time_sec REAL
+);
+CREATE INDEX IF NOT EXISTS idx_tr_file ON transcripts(file_id, transcribed_at);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -60,6 +68,12 @@ class Database:
             c.executescript(SCHEMA)
             if "requested_model" not in [r["name"] for r in c.execute("PRAGMA table_info(recordings)")]:
                 c.execute("ALTER TABLE recordings ADD COLUMN requested_model TEXT")  # upgrade old DBs
+            c.execute("INSERT INTO transcripts(file_id,model_used,transcript,segments_json,language,"
+                      "language_probability,audio_duration_sec,transcribed_at,processing_time_sec) "
+                      "SELECT file_id,model_used,transcript,segments_json,language,language_probability,"
+                      "audio_duration_sec,transcribed_at,processing_time_sec FROM recordings "
+                      "WHERE status='done' AND transcript IS NOT NULL "
+                      "AND file_id NOT IN (SELECT file_id FROM transcripts)")  # backfill history
 
     @contextmanager
     def conn(self):
@@ -147,6 +161,17 @@ class Database:
         sets = ",".join(f"{k}=?" for k in f)
         with self.conn() as c:
             c.execute(f"UPDATE recordings SET {sets} WHERE file_id=?", (*f.values(), file_id))
+
+    def add_transcript(self, file_id: str, **f):
+        cols = ",".join(f)
+        with self.conn() as c:
+            c.execute(f"INSERT INTO transcripts(file_id,{cols}) VALUES(?,{','.join('?' * len(f))})",
+                      (file_id, *f.values()))
+
+    def list_transcripts(self, file_id: str):
+        with self.conn() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT * FROM transcripts WHERE file_id=? ORDER BY transcribed_at", (file_id,))]
 
     def requeue(self, file_id: str, model: str | None) -> bool:
         """Re-run transcription (optionally with a specific model). Not while queued/processing."""
