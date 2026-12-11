@@ -67,6 +67,10 @@ class TranscriberPool:
     def __init__(self, settings):
         self.s, self._cache, self._lock = settings, {}, threading.Lock()
 
+    def evict(self, model: str):
+        with self._lock:
+            self._cache.pop(model, None)
+
     def get(self, model: str):
         with self._lock:
             if model not in self._cache:

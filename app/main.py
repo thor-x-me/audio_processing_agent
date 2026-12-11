@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from .config import RETENTION_CHOICES, Settings
 from .db import Database
+from .models import ModelBusy, ModelManager
 from .transcriber import MODEL_CHOICES, TranscriberPool
 from .worker import Workers
 
@@ -24,7 +25,11 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
     s = settings or Settings.from_env()
     s.audio_dir.mkdir(parents=True, exist_ok=True)
     db = Database(s.db_path)
-    workers = Workers(s, db, transcriber or TranscriberPool(s))
+    pool = transcriber or TranscriberPool(s)
+    workers = Workers(s, db, pool)
+    models = ModelManager(
+        in_use=lambda: {r["requested_model"] or workers.current_model() for r in db.list_recordings(status="processing")},
+        on_evict=lambda n: pool.evict(n) if hasattr(pool, "evict") else None)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -33,7 +38,7 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
         workers.stop()
 
     app = FastAPI(title="Audio Processing Agent", lifespan=lifespan)
-    app.state.db, app.state.workers, app.state.settings = db, workers, s
+    app.state.db, app.state.workers, app.state.settings, app.state.models = db, workers, s, models
 
     # ---------- auth ----------
     def client_key(x_api_key: str | None = Header(default=None),
@@ -187,6 +192,31 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
         workers.notify()
         return {"file_id": file_id, "status": "queued", "model": body.model or workers.current_model()}
 
+    def model_action(fn, name):
+        try:
+            fn(name)
+        except ModelBusy as e:
+            raise HTTPException(409, str(e))
+        except ValueError as e:
+            raise HTTPException(404, str(e))
+        return {"model": name, "ok": True}
+
+    @app.get("/admin/models", dependencies=[Depends(admin)])
+    def list_models():
+        return models.list()
+
+    @app.post("/admin/models/{name}/download", status_code=202, dependencies=[Depends(admin)])
+    def download_model(name: str):
+        return model_action(models.download, name)
+
+    @app.post("/admin/models/{name}/redownload", status_code=202, dependencies=[Depends(admin)])
+    def redownload_model(name: str):
+        return model_action(models.redownload, name)
+
+    @app.delete("/admin/models/{name}", dependencies=[Depends(admin)])
+    def delete_model(name: str):
+        return model_action(models.delete, name)
+
     from .ui import mount
-    mount(app, db, workers, s)
+    mount(app, db, workers, s, models)
     return app

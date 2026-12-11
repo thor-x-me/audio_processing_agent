@@ -14,7 +14,7 @@ def ts(x):
     return datetime.fromtimestamp(x).strftime("%Y-%m-%d %H:%M:%S") if x else "-"
 
 
-def mount(app, db, workers, s):
+def mount(app, db, workers, s, models):
     @ui.page("/")
     def dashboard():
         if not s.admin_token:
@@ -75,7 +75,7 @@ def mount(app, db, workers, s):
 
         # ---- tabs ----
         with ui.tabs().classes("w-full") as tabs:
-            tq, t1, t2, t3 = ui.tab("Queue"), ui.tab("Recordings"), ui.tab("API keys"), ui.tab("Settings")
+            tq, t1, t2, tm, t3 = ui.tab("Queue"), ui.tab("Recordings"), ui.tab("API keys"), ui.tab("Models"), ui.tab("Settings")
         with ui.tab_panels(tabs, value=tq).classes("w-full"):
             with ui.tab_panel(tq):
                 @ui.refreshable
@@ -148,6 +148,59 @@ def mount(app, db, workers, s):
                     ui.button("Create key", on_click=create)
                     ui.button("Revoke selected", color="negative", on_click=revoke)
                 refresh_keys()
+
+            with ui.tab_panel(tm):
+                summary = ui.label().classes("text-subtitle1")
+                ui.label("Stored in the Hugging Face cache. Only faster-whisper models are touched - "
+                         "other models in that cache are never deleted.").classes("text-caption")
+                mrows = {}
+
+                def act(fn, n):
+                    try:
+                        fn(n)
+                    except Exception as e:  # noqa: BLE001
+                        ui.notify(str(e), color="negative")
+
+                def ask_delete(n):
+                    with ui.dialog() as d, ui.card():
+                        ui.label(f"Delete model '{n}' from disk? It can be downloaded again later.")
+                        with ui.row():
+                            ui.button("Cancel", on_click=d.close)
+                            ui.button("Delete", color="negative", on_click=lambda: (act(models.delete, n), d.close()))
+                    d.open()
+
+                for mn in models.names():
+                    with ui.row().classes("items-center w-full no-wrap"):
+                        ui.label(mn).classes("w-44 text-bold")
+                        st = ui.label().classes("w-72")
+                        pb = ui.linear_progress(value=0, show_value=False).classes("w-32")
+                        bd = ui.button("Download", on_click=lambda n=mn: act(models.download, n)).props("dense")
+                        br = ui.button("Redownload", on_click=lambda n=mn: act(models.redownload, n)).props("dense outline")
+                        bx = ui.button("Delete", color="negative", on_click=lambda n=mn: ask_delete(n)).props("dense outline")
+                        bu = ui.button("Use", on_click=lambda n=mn: (db.set_setting("whisper_model", n),
+                                       ui.notify(f"Default model: {n}"))).props("dense outline")
+                    mrows[mn] = (st, pb, bd, br, bx, bu)
+
+                def tick():
+                    ms = models.list()
+                    have = [m for m in ms if m["downloaded"]]
+                    summary.text = (f"{len(have)} of {len(ms)} downloaded · "
+                                    f"{sum(m['size_bytes'] for m in have) / 1e9:.1f} GB on disk · "
+                                    f"default: {workers.current_model()}")
+                    for m in ms:
+                        st, pb, bd, br, bx, bu = mrows[m["name"]]
+                        busy = m["state"] in ("downloading", "deleting")
+                        pct = f" {m['progress']:.0%}" if m["progress"] is not None else ""
+                        st.text = (f"{m['state'].title()}{pct}" if busy else
+                                   f"Error: {m['error']}" if m["state"] == "error" else
+                                   f"Downloaded · {m['size_bytes'] / 1e6:,.0f} MB" + (" · in use" if m["in_use"] else "")
+                                   if m["downloaded"] else "Not downloaded")
+                        pb.set_visibility(busy); pb.value = m["progress"] or 0
+                        bd.set_visibility(not m["downloaded"] and not busy)
+                        for b in (br, bx):
+                            b.set_visibility(m["downloaded"] and not busy); b.set_enabled(not m["in_use"])
+                        bu.set_enabled(m["downloaded"] and m["name"] != workers.current_model())
+                ui.timer(2, tick)
 
             with ui.tab_panel(t3):
                 ui.label("Delete audio after upload").classes("text-subtitle1")

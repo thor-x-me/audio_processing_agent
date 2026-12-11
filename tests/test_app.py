@@ -105,3 +105,13 @@ def test_model_setting_and_retranscribe(env):
     app.state.workers.sweep_once(now=time.time() + 25 * 3600)
     assert c.post(f"/admin/recordings/{fid}/retranscribe", headers=H).status_code == 409  # audio gone
     assert c.post("/admin/recordings/nope/retranscribe", headers=H).status_code == 404
+
+
+def test_model_endpoints(env):
+    c, app, s = env
+    H = {"X-Admin-Token": "adm"}
+    assert c.get("/admin/models").status_code == 401
+    ms = c.get("/admin/models", headers=H).json()
+    assert {"name", "downloaded", "size_bytes", "state", "progress", "in_use"} <= set(ms[0])
+    assert c.delete("/admin/models/not-a-model", headers=H).status_code == 404
+    assert c.post("/admin/models/..%2Fetc/download", headers=H).status_code == 404
