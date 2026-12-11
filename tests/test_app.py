@@ -83,3 +83,23 @@ def test_admin_and_retention(env):
     assert c.put("/admin/settings/retention", json={"audio_retention": "never"}, headers=H).status_code == 200
     assert w.sweep_once(now=time.time() + 99 * 86400) == 0
     assert c.put("/admin/settings/retention", json={"audio_retention": "5d"}, headers=H).status_code == 422
+
+
+def test_model_setting_and_retranscribe(env):
+    c, app, s = env
+    H = {"X-Admin-Token": "adm"}
+    k = key(app)
+    fid = up(c, k).json()["file_id"]
+    assert wait_done(c, k, fid)["model_used"] == "dummy:tiny"
+    assert c.put("/admin/settings/model", json={"model": "small"}, headers=H).status_code == 200
+    assert c.get("/admin/settings", headers=H).json()["whisper_model"] == "small"
+    assert c.post(f"/admin/recordings/{fid}/retranscribe", json={"model": "medium"}, headers=H).status_code == 202
+    for _ in range(50):
+        r = c.get(f"/admin/recordings/{fid}", headers=H).json()
+        if r["status"] == "done" and r["model_used"] == "dummy:medium":
+            break
+        time.sleep(0.1)
+    assert r["model_used"] == "dummy:medium"
+    app.state.workers.sweep_once(now=time.time() + 25 * 3600)
+    assert c.post(f"/admin/recordings/{fid}/retranscribe", headers=H).status_code == 409  # audio gone
+    assert c.post("/admin/recordings/nope/retranscribe", headers=H).status_code == 404

@@ -1,5 +1,6 @@
 """Pluggable transcription backends. Add a class + register it in BACKENDS."""
 import subprocess
+import threading
 from dataclasses import dataclass, field
 
 
@@ -52,10 +53,23 @@ class DummyTranscriber:
         return TranscriptionResult("dummy transcript", "en", 1.0, 0.0, f"dummy:{self.model_name}", [])
 
 
-def build_transcriber(settings):
-    if settings.whisper_backend == "faster-whisper":
-        return FasterWhisperTranscriber(settings.whisper_model, settings.whisper_device,
-                                        settings.whisper_compute_type, settings.whisper_language)
-    if settings.whisper_backend == "dummy":
-        return DummyTranscriber(settings.whisper_model)
-    raise ValueError(f"Unknown WHISPER_BACKEND {settings.whisper_backend!r}")
+MODEL_CHOICES = ["tiny", "base", "small", "medium", "large-v3", "distil-large-v3"]
+
+
+class TranscriberPool:
+    """Hands out a transcriber per model name; keeps only one model loaded to save RAM."""
+    def __init__(self, settings):
+        self.s, self._cache, self._lock = settings, {}, threading.Lock()
+
+    def get(self, model: str):
+        with self._lock:
+            if model not in self._cache:
+                self._cache.clear()
+                if self.s.whisper_backend == "faster-whisper":
+                    self._cache[model] = FasterWhisperTranscriber(
+                        model, self.s.whisper_device, self.s.whisper_compute_type, self.s.whisper_language)
+                elif self.s.whisper_backend == "dummy":
+                    self._cache[model] = DummyTranscriber(model)
+                else:
+                    raise ValueError(f"Unknown WHISPER_BACKEND {self.s.whisper_backend!r}")
+            return self._cache[model]

@@ -6,6 +6,7 @@ from datetime import datetime
 from nicegui import app as store, ui
 
 from .config import RETENTION_CHOICES
+from .transcriber import MODEL_CHOICES
 
 
 def ts(x):
@@ -44,6 +45,17 @@ def mount(app, db, workers, s):
                 ui.textarea(value=r["transcript"] or r["error"] or "(pending)").props("readonly autogrow").classes("w-full")
                 for g in json.loads(r["segments_json"] or "[]"):
                     ui.label(f"[{g['start']}s] {g['text']}").classes("text-caption")
+                with ui.row().classes("items-center"):
+                    m = ui.select(MODEL_CHOICES, value=workers.current_model(), label="Model",
+                                  new_value_mode="add-unique").classes("w-48")
+
+                    def rerun():
+                        if db.requeue(r["file_id"], m.value):
+                            workers.notify(); ui.notify(f"Queued with {m.value}"); d.close()
+                        else:
+                            ui.notify("Can't re-run: still processing, or audio already deleted", color="negative")
+                    ui.button("Re-transcribe", on_click=rerun).set_enabled(
+                        not r["audio_deleted_at"] and r["status"] in ("done", "failed"))
                 ui.button("Close", on_click=d.close)
             d.open()
 
@@ -98,8 +110,12 @@ def mount(app, db, workers, s):
                 ui.label("Delete audio after upload").classes("text-subtitle1")
                 ui.toggle(list(RETENTION_CHOICES), value=workers.current_retention(),
                           on_change=lambda e: (db.set_setting("audio_retention", e.value), ui.notify("Saved")))
-                ui.label(f"Whisper: {s.whisper_backend} / {s.whisper_model}   Workers: {s.worker_count}   "
-                         f"Max upload: {s.max_upload_bytes // 2**20} MB")
+                ui.label("Whisper model for new recordings").classes("text-subtitle1 q-mt-md")
+                ui.select(MODEL_CHOICES, value=workers.current_model(), new_value_mode="add-unique",
+                          on_change=lambda e: (db.set_setting("whisper_model", e.value), ui.notify(f"Model: {e.value}"))
+                          ).classes("w-64")
+                ui.label(f"Backend: {s.whisper_backend}   Workers: {s.worker_count}   "
+                         f"Max upload: {s.max_upload_bytes // 2**20} MB").classes("q-mt-md")
                 ui.button("Logout", on_click=lambda: (store.storage.user.clear(), ui.navigate.reload()))
 
     ui.run_with(app, mount_path="/ui", storage_secret=s.admin_token or "unset")

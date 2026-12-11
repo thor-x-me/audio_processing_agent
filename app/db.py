@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS recordings (
     model_used TEXT,
     transcribed_at REAL,
     processing_time_sec REAL,
-    audio_deleted_at REAL
+    audio_deleted_at REAL,
+    requested_model TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rec_status ON recordings(status, received_at);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -57,6 +58,8 @@ class Database:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.conn() as c:
             c.executescript(SCHEMA)
+            if "requested_model" not in [r["name"] for r in c.execute("PRAGMA table_info(recordings)")]:
+                c.execute("ALTER TABLE recordings ADD COLUMN requested_model TEXT")  # upgrade old DBs
 
     @contextmanager
     def conn(self):
@@ -144,6 +147,14 @@ class Database:
         sets = ",".join(f"{k}=?" for k in f)
         with self.conn() as c:
             c.execute(f"UPDATE recordings SET {sets} WHERE file_id=?", (*f.values(), file_id))
+
+    def requeue(self, file_id: str, model: str | None) -> bool:
+        """Re-run transcription (optionally with a specific model). Not while queued/processing."""
+        with self.conn() as c:
+            cur = c.execute("UPDATE recordings SET status='queued', requested_model=?, error=NULL, attempts=0 "
+                            "WHERE file_id=? AND status IN ('done','failed') AND audio_deleted_at IS NULL",
+                            (model, file_id))
+            return cur.rowcount > 0
 
     def due_for_deletion(self, cutoff: float):
         with self.conn() as c:

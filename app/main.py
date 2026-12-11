@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from .config import RETENTION_CHOICES, Settings
 from .db import Database
-from .transcriber import build_transcriber
+from .transcriber import MODEL_CHOICES, TranscriberPool
 from .worker import Workers
 
 logging.basicConfig(level=logging.INFO)
@@ -24,7 +24,7 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
     s = settings or Settings.from_env()
     s.audio_dir.mkdir(parents=True, exist_ok=True)
     db = Database(s.db_path)
-    workers = Workers(s, db, transcriber or build_transcriber(s))
+    workers = Workers(s, db, transcriber or TranscriberPool(s))
 
     @asynccontextmanager
     async def lifespan(app):
@@ -150,7 +150,7 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
     @app.get("/admin/settings", dependencies=[Depends(admin)])
     def get_settings():
         return {"audio_retention": workers.current_retention(), "choices": list(RETENTION_CHOICES),
-                "whisper_model": s.whisper_model, "whisper_backend": s.whisper_backend}
+                "whisper_model": workers.current_model(), "model_choices": MODEL_CHOICES, "whisper_backend": s.whisper_backend}
 
     @app.put("/admin/settings/retention", dependencies=[Depends(admin)])
     def set_retention(body: Retention):
@@ -158,6 +158,31 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
             raise HTTPException(422, f"Must be one of {list(RETENTION_CHOICES)}")
         db.set_setting("audio_retention", body.audio_retention)
         return {"audio_retention": body.audio_retention}
+
+    class Model(BaseModel):
+        model: str
+
+    @app.put("/admin/settings/model", dependencies=[Depends(admin)])
+    def set_model(body: Model):
+        if not body.model.strip():
+            raise HTTPException(422, "model required")
+        db.set_setting("whisper_model", body.model.strip())
+        return {"whisper_model": body.model.strip()}
+
+    class Retranscribe(BaseModel):
+        model: str | None = None  # default: current model
+
+    @app.post("/admin/recordings/{file_id}/retranscribe", status_code=202, dependencies=[Depends(admin)])
+    def retranscribe(file_id: str, body: Retranscribe = Retranscribe()):
+        r = db.get_recording(file_id)
+        if not r:
+            raise HTTPException(404, "Not found")
+        if r["audio_deleted_at"]:
+            raise HTTPException(409, "Audio already deleted by retention policy; cannot re-transcribe")
+        if not db.requeue(file_id, body.model):
+            raise HTTPException(409, "Recording is still queued/processing")
+        workers.notify()
+        return {"file_id": file_id, "status": "queued", "model": body.model or workers.current_model()}
 
     from .ui import mount
     mount(app, db, workers, s)

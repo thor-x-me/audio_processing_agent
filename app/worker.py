@@ -12,8 +12,8 @@ MAX_ATTEMPTS = 3
 
 
 class Workers:
-    def __init__(self, settings, db, transcriber):
-        self.s, self.db, self.t = settings, db, transcriber
+    def __init__(self, settings, db, pool):
+        self.s, self.db, self.pool = settings, db, pool
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -47,17 +47,20 @@ class Workers:
         try:
             if not job["stored_path"] or not os.path.exists(job["stored_path"]):
                 raise FileNotFoundError("audio file missing from storage")
-            r = self.t.transcribe(job["stored_path"])
+            r = self.pool.get(job.get("requested_model") or self.current_model()).transcribe(job["stored_path"])
             self.db.update_recording(
                 fid, status="done", error=None, transcript=r.text, segments_json=json.dumps(r.segments),
                 language=r.language, language_probability=r.language_probability,
                 audio_duration_sec=r.duration, model_used=r.model,
-                transcribed_at=time.time(), processing_time_sec=round(time.time() - t0, 3))
+                requested_model=None, transcribed_at=time.time(), processing_time_sec=round(time.time() - t0, 3))
             log.info("transcribed %s", fid)
         except Exception as e:  # noqa: BLE001
             log.exception("failed %s", fid)
             final = job["attempts"] + 1 >= MAX_ATTEMPTS or isinstance(e, FileNotFoundError)
             self.db.update_recording(fid, status="failed" if final else "queued", error=str(e)[:500])
+
+    def current_model(self) -> str:
+        return self.db.get_setting("whisper_model", self.s.whisper_model)
 
     def current_retention(self) -> str:
         return self.db.get_setting("audio_retention", self.s.default_retention)
