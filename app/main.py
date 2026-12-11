@@ -159,4 +159,6 @@ def create_app(settings: Settings | None = None, transcriber=None) -> FastAPI:
         db.set_setting("audio_retention", body.audio_retention)
         return {"audio_retention": body.audio_retention}
 
+    from .ui import mount
+    mount(app, db, workers, s)
     return app
