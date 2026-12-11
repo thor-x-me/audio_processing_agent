@@ -7,11 +7,16 @@ from datetime import datetime
 from nicegui import app as store, ui
 
 from .config import RETENTION_CHOICES
-from .transcriber import MODEL_CHOICES
 
 
 def ts(x):
     return datetime.fromtimestamp(x).strftime("%Y-%m-%d %H:%M:%S") if x else "-"
+
+
+def model_options(models, *selected):
+    """All known model names plus any currently selected value (e.g. a custom path), so ui.select never rejects it."""
+    opts = list(models.names())
+    return opts + [x for x in dict.fromkeys(selected) if x and x not in opts]
 
 
 def mount(app, db, workers, s, models):
@@ -60,7 +65,7 @@ def mount(app, db, workers, s, models):
                 if not versions:
                     ui.label("(pending)")
                 with ui.row().classes("items-center"):
-                    m = ui.select(MODEL_CHOICES, value=workers.current_model(), label="Model",
+                    m = ui.select(model_options(models, workers.current_model()), value=workers.current_model(), label="Model",
                                   new_value_mode="add-unique").classes("w-48")
 
                     def rerun():
@@ -207,7 +212,7 @@ def mount(app, db, workers, s, models):
                 ui.toggle(list(RETENTION_CHOICES), value=workers.current_retention(),
                           on_change=lambda e: (db.set_setting("audio_retention", e.value), ui.notify("Saved")))
                 ui.label("Whisper model for new recordings").classes("text-subtitle1 q-mt-md")
-                ui.select(MODEL_CHOICES, value=workers.current_model(), new_value_mode="add-unique",
+                ui.select(model_options(models, workers.current_model()), value=workers.current_model(), new_value_mode="add-unique",
                           on_change=lambda e: (db.set_setting("whisper_model", e.value), ui.notify(f"Model: {e.value}"))
                           ).classes("w-64")
                 ui.label(f"Backend: {s.whisper_backend}   Workers: {s.worker_count}   "

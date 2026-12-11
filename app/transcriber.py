@@ -24,15 +24,36 @@ def decode_audio(path: str):
     return np.frombuffer(p.stdout, dtype=np.float32)
 
 
+def resolve_device(device: str, compute_type: str) -> list[tuple[str, str]]:
+    """Ordered (device, compute_type) attempts. 'auto' = Apple GPU (mps) on Apple Silicon, else CPU.
+    CTranslate2 'auto' only looks for CUDA, so it silently picked slow CPU/float32 on Macs."""
+    import platform
+    if device == "auto":
+        cpu = ("cpu", "int8" if compute_type == "default" else compute_type)
+        if platform.system() == "Darwin" and platform.machine() == "arm64":
+            return [("mps", "float16" if compute_type == "default" else compute_type), cpu]
+        return [("auto", compute_type)]
+    return [(device, compute_type)]
+
+
 class FasterWhisperTranscriber:
     def __init__(self, model: str, device: str, compute_type: str, language: str | None):
         self.model_name, self.device, self.compute_type, self.language = model, device, compute_type, language
-        self._model = None
+        self._model, self.active = None, "?"
 
     def _load(self):
         if self._model is None:
             from faster_whisper import WhisperModel  # lazy: heavy import / model download
-            self._model = WhisperModel(self.model_name, device=self.device, compute_type=self.compute_type)
+            err = None
+            for dev, ctype in resolve_device(self.device, self.compute_type):
+                try:
+                    self._model = WhisperModel(self.model_name, device=dev, compute_type=ctype)
+                    self.active = f"{dev}/{ctype}"
+                    break
+                except Exception as e:  # noqa: BLE001  fall through to the next option (e.g. CPU)
+                    err = e
+            if self._model is None:
+                raise err
         return self._model
 
     def transcribe(self, path: str, on_progress=None) -> TranscriptionResult:
@@ -45,7 +66,7 @@ class FasterWhisperTranscriber:
         return TranscriptionResult(
             text=" ".join(s["text"] for s in segments).strip(),
             language=info.language, language_probability=info.language_probability,
-            duration=info.duration, model=f"faster-whisper:{self.model_name}", segments=segments)
+            duration=info.duration, model=f"faster-whisper:{self.model_name}@{self.active}", segments=segments)
 
 
 class DummyTranscriber:

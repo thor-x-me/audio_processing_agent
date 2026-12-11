@@ -115,3 +115,13 @@ def test_model_endpoints(env):
     assert {"name", "downloaded", "size_bytes", "state", "progress", "in_use"} <= set(ms[0])
     assert c.delete("/admin/models/not-a-model", headers=H).status_code == 404
     assert c.post("/admin/models/..%2Fetc/download", headers=H).status_code == 404
+
+
+def test_resolve_device(monkeypatch):
+    import platform
+    from app.transcriber import resolve_device
+    monkeypatch.setattr(platform, "system", lambda: "Darwin"); monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    assert resolve_device("auto", "default") == [("mps", "float16"), ("cpu", "int8")]   # GPU first, CPU fallback
+    assert resolve_device("cpu", "default") == [("cpu", "default")]                      # explicit choice respected
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    assert resolve_device("auto", "default") == [("auto", "default")]
